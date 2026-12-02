@@ -62,9 +62,10 @@ async function isPluginActive(page, pluginSlug) {
  * Execute WordPress CLI command
  * 
  * @param {string} command - WP-CLI command to execute
+ * @param {{ failOnNonZeroExit?: boolean }} [options]
  * @returns {string|number} - Output string if available, 0 for success, or error info.
  */
-async function wpCli(command) {
+async function wpCli(command, options = {}) {
   utils.fancyLog(`🔧 WP-CLI command: ${command}`);
   try {
     const output = execSync(`npx wp-env run cli wp ${command}`, {
@@ -78,8 +79,16 @@ async function wpCli(command) {
   } catch (err) {
     // err.status = exit code
     // err.stdout / err.stderr may have useful info
-    if (err.stderr) {
-      return `Error: ${err.stderr.toString().trim()}`;
+    const stderr = err.stderr ? err.stderr.toString().trim() : '';
+    const stdout = err.stdout ? err.stdout.toString().trim() : '';
+    const message = stderr || stdout || `WP-CLI exited with code ${err.status || 1}`;
+
+    if (options.failOnNonZeroExit) {
+      throw new Error(message);
+    }
+
+    if (stderr) {
+      return `Error: ${stderr}`;
     }
     return err.status || 1;
   }
