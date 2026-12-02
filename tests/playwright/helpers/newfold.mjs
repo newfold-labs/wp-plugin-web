@@ -182,6 +182,13 @@ async function getSkipMessage(pluginKey) {
  * @returns {Promise<void>}
  */
 async function setCapability(capabilitiesJSON, expiration = 3600) {
+  // wp-module-data discards capabilities without the canAccessAI key
+  // (newfold-labs/wp-module-data#285). Default it like wp-plugin-bluehost does;
+  // callers can still pass false explicitly.
+  capabilitiesJSON = { ...capabilitiesJSON };
+  if (capabilitiesJSON.canAccessAI === undefined) {
+    capabilitiesJSON.canAccessAI = true;
+  }
   utils.fancyLog(`🔐 Setting capabilities: ${JSON.stringify(capabilitiesJSON)}`);
   const expiry = Math.floor( new Date().getTime() / 1000.0 ) + expiration;
   
@@ -383,6 +390,93 @@ async function waitForRestAPI(page) {
   }
 }
 
+// ============================================================================
+// Shared helpers used by Newfold modules' tests (match wp-plugin-bluehost)
+// ============================================================================
+
+/**
+ * Companion plugins that call WooCommerce classes unconditionally on bootstrap;
+ * deactivated together with WooCommerce so they cannot fatal later tests.
+ */
+const WOOCOMMERCE_DEPENDENT_PLUGINS = ['wp-plugin-payments-shipping'];
+
+/** wp_options holding wp-module-installer queues. */
+const INSTALLER_QUEUE_OPTIONS = [
+  'nfd_module_installer_plugin_install_queue',
+  'nfd_module_installer_plugin_activation_queue',
+  'nfd_module_installer_plugin_deactivation_queue',
+  'nfd_module_installer_plugin_uninstall_queue',
+  'nfd_module_installer_plugins_init_status',
+];
+
+/** wp-module-installer cron hooks. */
+const INSTALLER_CRON_HOOKS = [
+  'nfd_module_installer_plugin_install_cron',
+  'nfd_module_installer_plugin_activation_event',
+  'nfd_module_installer_plugin_deactivation_event',
+  'nfd_module_installer_plugin_uninstall_cron',
+  'nfd_module_installer_theme_install_cron',
+];
+
+/**
+ * Whether a plugin is active. --skip-plugins: only active_plugins is read, so a
+ * plugin that is currently fataling on load is not reported as inactive.
+ *
+ * @param {string} slug Plugin slug.
+ * @returns {Promise<boolean>}
+ */
+async function isPluginActiveCli(slug) {
+  return (await wordpress.wpCli(`plugin is-active ${slug} --skip-plugins`)) === 0;
+}
+
+/**
+ * Install and activate WooCommerce.
+ */
+async function installWooCommerce() {
+  const result = await wordpress.wpCli('plugin install woocommerce --activate');
+  if (typeof result === 'string' && result.startsWith('Error:')) {
+    utils.fancyLog(`Failed to install WooCommerce: ${result}`, 100, 'yellow');
+  }
+}
+
+/**
+ * @returns {Promise<boolean>}
+ */
+async function isWooCommerceActive() {
+  return isPluginActiveCli('woocommerce');
+}
+
+/**
+ * Deactivate and uninstall WooCommerce, then deactivate plugins that depend on it.
+ */
+async function uninstallWooCommerce() {
+  for (let attempt = 0; attempt < 3 && (await isWooCommerceActive()); attempt++) {
+    await wordpress.wpCli('plugin deactivate woocommerce --uninstall');
+  }
+  if (await isWooCommerceActive()) {
+    utils.fancyLog('WooCommerce is still active after multiple deactivate attempts; later tests may fail.', 100, 'yellow');
+  }
+  for (const slug of WOOCOMMERCE_DEPENDENT_PLUGINS) {
+    if (await isPluginActiveCli(slug)) {
+      await wordpress.wpCli(`plugin deactivate ${slug} --skip-plugins`);
+    }
+  }
+}
+
+/**
+ * Clear pending wp-module-installer work (queued installs/activations and their
+ * cron events) so it cannot run in the middle of a later test.
+ * The PHP must not contain single quotes: it is wrapped in a single-quoted arg.
+ */
+async function clearInstallerQueues() {
+  const quoted = (names) => names.map((name) => `"${name}"`).join(', ');
+  const php = [
+    `foreach ( array( ${quoted(INSTALLER_QUEUE_OPTIONS)} ) as $o ) { delete_option( $o ); }`,
+    `foreach ( array( ${quoted(INSTALLER_CRON_HOOKS)} ) as $h ) { wp_clear_scheduled_hook( $h ); }`,
+  ].join(' ');
+  await wordpress.wpCli(`eval '${php}' --skip-plugins --skip-themes`, { failOnNonZeroExit: true });
+}
+
 export default {
   // Version Utilities
   compareVersions,
@@ -421,4 +515,13 @@ export default {
   waitForWordPressAdmin,
   getAdminMenuItems,
   waitForRestAPI,
+
+  // WooCommerce (used by wp-module-coming-soon, wp-module-ecommerce)
+  installWooCommerce,
+  isWooCommerceActive,
+  uninstallWooCommerce,
+  removeWooCommerce: uninstallWooCommerce,
+
+  // Installer (used by wp-module-deactivation)
+  clearInstallerQueues,
 };
