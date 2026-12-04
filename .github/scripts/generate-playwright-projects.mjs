@@ -5,6 +5,37 @@ import { execSync } from 'child_process';
 
 const VENDOR_DIR = 'vendor/newfold-labs';
 
+/**
+ * Module suites that must run after every other module, in this order.
+ *
+ * Playwright runs projects in array order (CI uses one worker), so the order is
+ * the order modules share one WordPress install. These suites change site state
+ * for whatever runs after them:
+ * - wp-module-coming-soon: 02-coming-soon-woo installs and activates WooCommerce
+ *   and deliberately never removes it. Any later suite then runs on a "store"
+ *   site, e.g. wp-module-next-steps replaces its non-custom test fixture plan with
+ *   the Store plan (PlanRepository::get_current_plan()).
+ * - wp-module-ecommerce: not-ecommerce uninstalls WooCommerce, so it goes last.
+ */
+const RUN_LAST_MODULES = ['wp-module-coming-soon', 'wp-module-ecommerce'];
+
+/**
+ * Deterministic module order: alphabetical, with RUN_LAST_MODULES at the end.
+ * Without this the order came from `find`, i.e. filesystem directory order, which
+ * differs between CI runs and made cross-suite state leaks appear at random.
+ *
+ * @param {{ name: string }} a
+ * @param {{ name: string }} b
+ * @returns {number}
+ */
+function compareModules(a, b) {
+  const rank = (name) => {
+    const index = RUN_LAST_MODULES.indexOf(name);
+    return index === -1 ? -1 : index;
+  };
+  return rank(a.name) - rank(b.name) || a.name.localeCompare(b.name);
+}
+
 function getLocalModules() {
   const localModules = [];
   try {
@@ -66,31 +97,35 @@ function generateProjects() {
 
   const localModules = getLocalModules();
   const vendorModules = getVendorModules();
-  const discoveredModules = new Set();
+  const discoveredModules = new Map();
 
   // Add local modules first (they take precedence)
   localModules.forEach(module => {
     if (!discoveredModules.has(module.name)) {
-      projects.push({
+      discoveredModules.set(module.name, {
         name: `newfold-labs/${module.name}-local`,
         testDir: module.path,
         testMatch: 'tests/playwright/**/*.spec.{js,mjs}',
       });
-      discoveredModules.add(module.name);
     }
   });
 
   // Add vendor modules if no local version exists
   vendorModules.forEach(module => {
     if (!discoveredModules.has(module.name)) {
-      projects.push({
+      discoveredModules.set(module.name, {
         name: `newfold-labs/${module.name}`,
         testDir: `./${module.path}/tests/playwright/specs`,
         testMatch: '*.spec.{js,mjs}',
       });
-      discoveredModules.add(module.name);
     }
   });
+
+  // Local and vendor modules share one ordering (see compareModules).
+  [...discoveredModules.keys()]
+    .map(name => ({ name }))
+    .sort(compareModules)
+    .forEach(({ name }) => projects.push(discoveredModules.get(name)));
 
   console.log(`📁 Found ${projects.length} project(s):`);
   projects.forEach(p => {
