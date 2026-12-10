@@ -53,6 +53,14 @@ export const routes = [
 		condition: window.NewfoldFeatures?.features?.performance ?? false,
 	},
 	{
+		// Alias used by wp-module-coming-soon Playwright helpers (Bluehost route shape).
+		name: '/settings/settings',
+		title: __( 'Settings', 'wp-plugin-web' ),
+		Component: Settings,
+		Icon: AdjustmentsHorizontalIcon,
+		condition: true,
+	},
+	{
 		name: '/settings',
 		title: __( 'Settings', 'wp-plugin-web' ),
 		Component: Settings,
